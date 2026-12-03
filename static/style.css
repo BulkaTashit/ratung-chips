@@ -26,3 +26,5 @@ nav button{min-width:0;padding-inline:5px;font-size:clamp(11px,3.2vw,16px)}.resu
 
 
 #monsMatches[hidden]{display:none!important}#monsMatches{display:grid;gap:5px;margin:6px 0 12px}.mons-match{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left;width:100%;background:#29292e;color:inherit;border:1px solid #555;border-radius:8px;padding:10px}.mons-match strong{white-space:nowrap}.mons-status{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:8px 0}.mons-status button{width:auto;font-size:12px;padding:8px 10px}.mons-status small{opacity:.8}
+
+#historyResults .delete-evening{margin-top:16px;background:#392729;color:#ffaaaa;border:1px solid #794548;width:100%}#historyResults .delete-evening:disabled{opacity:.5}
