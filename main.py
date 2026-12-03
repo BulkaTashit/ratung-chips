@@ -61,21 +61,29 @@ with closing(db()) as c, c:
         c.execute("ALTER TABLE transfers ADD COLUMN withdrawn INTEGER NOT NULL DEFAULT 0")
     c.execute("CREATE TABLE IF NOT EXISTS evenings (id INTEGER PRIMARY KEY, ended_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, data TEXT NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS operations (id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, kind TEXT NOT NULL, data TEXT NOT NULL)")
+    if "cashout_at_move" not in {r["name"] for r in c.execute("PRAGMA table_info(transfers)")}:
+        c.execute("ALTER TABLE transfers ADD COLUMN cashout_at_move INTEGER NOT NULL DEFAULT 0")
+    for col in ("previous_cashout","session_start_spent"):
+        if col not in {r["name"] for r in c.execute("PRAGMA table_info(players)")}:
+            c.execute("ALTER TABLE players ADD COLUMN "+col+" INTEGER NOT NULL DEFAULT 0")
+    if "undone" not in {r["name"] for r in c.execute("PRAGMA table_info(operations)")}:
+        c.execute("ALTER TABLE operations ADD COLUMN undone INTEGER NOT NULL DEFAULT 0")
 def record(c,pid,kind,**data):
     c.execute("INSERT INTO operations(player_id,kind,data) VALUES(?,?,?)",(pid,kind,json.dumps(data,ensure_ascii=False)))
 def operations(c,pid):
-    return [{"kind":r["kind"],"created_at":r["created_at"],**json.loads(r["data"])} for r in c.execute("SELECT * FROM operations WHERE player_id=? ORDER BY id",(pid,))]
+    return [{"id":r["id"],"undone":bool(r["undone"]),"kind":r["kind"],"created_at":r["created_at"],**json.loads(r["data"])} for r in c.execute("SELECT * FROM operations WHERE player_id=? ORDER BY id",(pid,))]
 def table_totals(c,i):
-    a=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0) FROM players WHERE seat_table=?",(i,)).fetchone()
+    a=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0)+COALESCE(SUM(previous_cashout),0) FROM players WHERE seat_table=?",(i,)).fetchone()
     # Buy-ins follow the player row; compensate for historical moves.
     incoming=a[0]
     outgoing=a[1]
     for t in c.execute("SELECT * FROM transfers WHERE source=? OR target=?",(i,i)):
         if t["source"]==i:
             incoming+=t["spent_at_move"]
-            outgoing+=t["stack"]+t["withdrawn"]
+            outgoing+=t["stack"]+t["withdrawn"]+t["cashout_at_move"]
         if t["target"]==i:
             incoming+=t["stack"]-t["spent_at_move"]
+            outgoing-=t["cashout_at_move"]
     return {"in":incoming,"out":outgoing,"balance":incoming-outgoing}
 def rules(c): return Rules.model_validate_json(c.execute("SELECT data FROM rules WHERE id=1").fetchone()[0])
 def category(r,s): return 2 if r>=s.gold else 1 if r>=s.silver else 0
@@ -134,10 +142,10 @@ def transfer(pid:int,a:Transfer):
         if c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL",(a.table,)).fetchone()[0]>=10: raise HTTPException(409,"За столом нет свободных мест")
         balance=table_totals(c,a.source)["balance"]
         actual=a.stack if a.actual_stack is None else a.actual_stack
-        if (not p["spent"] and actual) or a.stack>actual or actual>balance: raise HTTPException(400,"Недопустимый стек для пересадки")
-        others=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL AND id<>? AND spent>0 AND final_stack IS NULL",(a.source,pid)).fetchone()[0]
+        if (p["spent"]==p["session_start_spent"] and actual) or a.stack>actual or actual>balance: raise HTTPException(400,"Недопустимый стек для пересадки")
+        others=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL AND id<>? AND spent>session_start_spent AND final_stack IS NULL",(a.source,pid)).fetchone()[0]
         if not others and actual!=balance: raise HTTPException(400,"Последний играющий участник должен указать весь остаток фишек стола")
-        c.execute("INSERT INTO transfers(player_id,source,target,stack,spent_at_move,withdrawn) VALUES(?,?,?,?,?,?)",(pid,a.source,a.table,a.stack,p["spent"],actual-a.stack))
+        c.execute("INSERT INTO transfers(player_id,source,target,stack,spent_at_move,withdrawn,cashout_at_move) VALUES(?,?,?,?,?,?,?)",(pid,a.source,a.table,a.stack,p["spent"],actual-a.stack,p["previous_cashout"]))
         c.execute("UPDATE players SET seat_table=? WHERE id=?",(a.table,pid))
         record(c,pid,"transfer",source=a.source,target=a.table,stack=a.stack,withdrawn=actual-a.stack)
     return {"ok":True}
@@ -158,14 +166,14 @@ def finish(pid:int,a:Amount):
         c.execute("BEGIN IMMEDIATE")
         p=c.execute("SELECT * FROM players WHERE id=?",(pid,)).fetchone()
         if not p: raise HTTPException(404, "Игрок не найден")
-        if p["final_stack"] is not None or p["spent"]==0: raise HTTPException(400,"Игрок ещё не внёс бай-ин или уже завершил игру")
+        if p["final_stack"] is not None or p["spent"]==p["session_start_spent"]: raise HTTPException(400,"Игрок ещё не внёс бай-ин или уже завершил игру")
         t=table_totals(c,p["seat_table"])
         total=(t["in"],t["out"])
         if a.amount>total[0]-total[1]:
             remaining=total[0]-total[1]
             fmt=lambda n: format(n,",").replace(","," ")
             raise HTTPException(400, f"Невозможно завершить игру: за стол внесено {fmt(total[0])} фишек, уже выведено {fmt(total[1])}. Доступно для вывода: {fmt(remaining)}. Вы указали {fmt(a.amount)} (превышение на {fmt(a.amount-remaining)}). Проверьте итоговый стек и внесённые бай-ины всех игроков.")
-        others=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL AND id<>? AND spent>0 AND final_stack IS NULL",(p["seat_table"],pid)).fetchone()[0]
+        others=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL AND id<>? AND spent>session_start_spent AND final_stack IS NULL",(p["seat_table"],pid)).fetchone()[0]
         if not others and a.amount!=total[0]-total[1]: raise HTTPException(400,"Последний игрок должен вывести весь остаток фишек стола")
         c.execute("UPDATE players SET final_stack=? WHERE id=?",(a.amount,pid))
         record(c,pid,"finish",amount=a.amount,table=p["seat_table"])
@@ -187,6 +195,55 @@ def edit_rating(pid:int,a:Amount):
             previous=spent
         c.execute("UPDATE players SET rating=? WHERE id=?",(a.amount,pid))
         record(c,pid,"rating",before=p["rating"],after=a.amount)
+    return {"ok":True}
+@app.post("/api/players/{pid}/reenter",dependencies=[Depends(auth)])
+def reenter(pid:int):
+    with closing(db()) as c,c:
+        c.execute("BEGIN IMMEDIATE")
+        p=c.execute("SELECT * FROM players WHERE id=?",(pid,)).fetchone()
+        if not p or p["final_stack"] is None: raise HTTPException(409,"Игрок не завершил игру")
+        v=calc(p["rating"],p["seat_table"],rules(c))
+        if not v["allowed"] or min(v["max"],v["limit"]-p["spent"])<v["min"]: raise HTTPException(409,"Недостаточно лимита для повторного входа")
+        if c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL",(p["seat_table"],)).fetchone()[0]>=10: raise HTTPException(409,"За столом нет свободных мест")
+        # Reentry and its first buy-in are atomic.
+        amount=v["min"]
+        c.execute("UPDATE players SET previous_cashout=previous_cashout+final_stack,final_stack=NULL,session_start_spent=spent,spent=spent+? WHERE id=?",(amount,pid))
+        record(c,pid,"reenter",amount=amount,table=p["seat_table"],cashout=p["final_stack"],baseline=p["session_start_spent"])
+    return {"ok":True}
+
+class Undo(BaseModel):
+    operation_id:int
+@app.post("/api/players/{pid}/undo",dependencies=[Depends(auth)])
+def undo(pid:int,a:Undo):
+    with closing(db()) as c,c:
+        c.execute("BEGIN IMMEDIATE")
+        p=c.execute("SELECT * FROM players WHERE id=?",(pid,)).fetchone()
+        op=c.execute("SELECT * FROM operations WHERE undone=0 AND kind!='undo' ORDER BY id DESC LIMIT 1").fetchone()
+        if not p or not op or op["player_id"]!=pid or op["id"]!=a.operation_id: raise HTTPException(409,"Можно отменить только последнюю операцию всего вечера")
+        d=json.loads(op["data"]); k=op["kind"]
+        if k in ("buyin","rebuy"):
+            if p["final_stack"] is not None or p["spent"]-d["amount"]<p["session_start_spent"]: raise HTTPException(409,"Нельзя отменить бай-ин")
+            c.execute("UPDATE players SET spent=spent-? WHERE id=?",(d["amount"],pid))
+        elif k=="finish":
+            if p["final_stack"]!=d["amount"]: raise HTTPException(409,"Стек изменился")
+            c.execute("UPDATE players SET final_stack=NULL WHERE id=?",(pid,))
+        elif k=="rating":
+            c.execute("UPDATE players SET rating=? WHERE id=?",(d["before"],pid))
+        elif k=="transfer":
+            t=c.execute("SELECT * FROM transfers WHERE player_id=? ORDER BY id DESC LIMIT 1",(pid,)).fetchone()
+            if not t or p["seat_table"]!=d["target"] or t["source"]!=d["source"]: raise HTTPException(409,"Пересадка изменилась")
+            c.execute("DELETE FROM transfers WHERE id=?",(t["id"],))
+            c.execute("UPDATE players SET seat_table=? WHERE id=?",(d["source"],pid))
+        elif k=="reenter":
+            c.execute("UPDATE players SET spent=spent-?,previous_cashout=previous_cashout-?,final_stack=?,session_start_spent=? WHERE id=?",(d["amount"],d["cashout"],d["cashout"],d["baseline"],pid))
+        else: raise HTTPException(409,"Эту операцию нельзя отменить")
+        for i in range(3):
+            balance=table_totals(c,i)["balance"]
+            seated=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL",(i,)).fetchone()[0]
+            playing=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL AND spent>session_start_spent",(i,)).fetchone()[0]
+            if balance<0 or seated>10 or (balance and not playing): raise HTTPException(409,"Отмена нарушит баланс или рассадку")
+        c.execute("UPDATE operations SET undone=1 WHERE id=?",(op["id"],))
+        record(c,pid,"undo",operation=k,operation_id=op["id"])
     return {"ok":True}
 @app.get("/api/evenings",dependencies=[Depends(auth)])
 def evenings():
@@ -212,13 +269,13 @@ def clear():
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
         for i in range(3):
-            a=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0),SUM(CASE WHEN spent>0 AND final_stack IS NULL THEN 1 ELSE 0 END) FROM players WHERE seat_table=?",(i,)).fetchone()
-            if table_totals(c,i)["balance"]!=0 or a[2]: raise HTTPException(409,"Сначала завершите игру всех участников и сверяйте баланс фишек каждого стола")
+            a=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0),SUM(CASE WHEN spent>session_start_spent AND final_stack IS NULL THEN 1 ELSE 0 END) FROM players WHERE seat_table=?",(i,)).fetchone()
+            if table_totals(c,i)["balance"]!=0 or a[2] or c.execute("SELECT 1 FROM players WHERE seat_table=? AND final_stack IS NULL AND session_start_spent>0",(i,)).fetchone(): raise HTTPException(409,"Сначала завершите игру всех участников и сверяйте баланс фишек каждого стола")
         players=[dict(p) for p in c.execute("SELECT players.*, (SELECT stack FROM transfers WHERE player_id=players.id ORDER BY id DESC LIMIT 1) AS transferred_stack, (SELECT COALESCE(SUM(withdrawn),0) FROM transfers WHERE player_id=players.id) AS withdrawn FROM players ORDER BY id") if p["final_stack"] is not None]
         if players:
             for p in players:
                 p["operations"]=operations(c,p["id"])
-                p["delta"]=p["final_stack"]+p["withdrawn"]-p["spent"]
+                p["delta"]=p["final_stack"]+p["previous_cashout"]+p["withdrawn"]-p["spent"]
                 p["final_rating"]=p["rating"]+p["delta"]
             snapshot={"players":players,"rules":rules(c).model_dump(),"tables":[table_totals(c,i) for i in range(3)],"transfers":[dict(t) for t in c.execute("SELECT * FROM transfers ORDER BY id")]}
             c.execute("INSERT INTO evenings(data) VALUES(?)",(json.dumps(snapshot,ensure_ascii=False),))
