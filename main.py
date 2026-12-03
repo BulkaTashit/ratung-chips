@@ -37,11 +37,13 @@ class Tier(BaseModel):
 class Rules(BaseModel):
     silver: int = Field(gt=0,le=1000000000)
     gold: int = Field(gt=0,le=1000000000)
-    percent: int = Field(ge=1,le=30)
+    percent: int = Field(ge=1,le=100)
+    max_percent: int = Field(default=30,ge=1,le=100)
     lower: bool
     tiers: list[Tier] = Field(min_length=3,max_length=3)
     @model_validator(mode="after")
     def check(self):
+        if self.percent > self.max_percent: raise ValueError("Процент рейтинга не может превышать верхнюю границу")
         if self.gold <= self.silver: raise ValueError("Порог Gold должен быть выше порога Silver")
         return self
 default = Rules(silver=75000,gold=150000,percent=15,lower=True,tiers=[
