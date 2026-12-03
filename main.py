@@ -88,6 +88,21 @@ def add(p:Player):
         try: c.execute("INSERT INTO players(name,rating,seat_table) VALUES(?,?,?)",(p.name.strip(),p.rating,p.table))
         except sqlite3.IntegrityError: raise HTTPException(409,"Игрок с таким именем уже зарегистрирован")
     return {"ok":True}
+class Transfer(BaseModel):
+    table: int = Field(ge=0,le=2)
+@app.post("/api/players/{pid}/transfer",dependencies=[Depends(auth)])
+def transfer(pid:int,a:Transfer):
+    with closing(db()) as c,c:
+        c.execute("BEGIN IMMEDIATE")
+        p=c.execute("SELECT * FROM players WHERE id=?",(pid,)).fetchone()
+        if not p: raise HTTPException(404,"Игрок не найден")
+        if p["spent"] or p["final_stack"] is not None: raise HTTPException(409,"Пересадка доступна только до первого бай-ина")
+        if p["seat_table"]==a.table: raise HTTPException(400,"Игрок уже за этим столом")
+        v=calc(p["rating"],a.table,rules(c))
+        if not v["allowed"] or v["max"]<v["min"]: raise HTTPException(400,"Игрок не подходит для выбранного стола")
+        if c.execute("SELECT COUNT(*) FROM players WHERE seat_table=?",(a.table,)).fetchone()[0]>=10: raise HTTPException(409,"За столом нет свободных мест")
+        c.execute("UPDATE players SET seat_table=? WHERE id=?",(a.table,pid))
+    return {"ok":True}
 @app.post("/api/players/{pid}/buyin",dependencies=[Depends(auth)])
 def buyin(pid:int,a:Amount):
     with closing(db()) as c,c:
