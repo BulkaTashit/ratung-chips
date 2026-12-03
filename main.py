@@ -221,11 +221,11 @@ def mons_request(path, payload=None, token=None):
     headers = {"Accept":"application/json"}
     if token: headers["Authorization"] = "Bearer " + token
     if payload is not None: headers["Content-Type"] = "application/json"
-    req = Request("https://monsclub.ru" + path, data=json.dumps(payload).encode() if payload is not None else None, headers=headers)
     proxy = os.getenv("MONS_PROXY", "").strip()
     opener = build_opener(ProxyHandler({"https": proxy} if proxy else {}))
     logger = logging.getLogger("uvicorn.error")
     for attempt in range(1, 4):
+        req = Request("https://monsclub.ru" + path, data=json.dumps(payload).encode() if payload is not None else None, headers=headers)
         try:
             logger.info("MONS %s %s attempt %s/3", req.get_method(), path, attempt)
             with opener.open(req, timeout=20) as response:
@@ -242,23 +242,46 @@ def mons_request(path, payload=None, token=None):
                 raise
             logger.warning("MONS %s connection timeout; retry in %s sec", path, attempt * 2)
             time.sleep(attempt * 2)
+def mons_login():
+    phone, pwd = os.getenv("MONS_PHONE"), os.getenv("MONS_PASSWORD")
+    if not phone or not pwd: raise RuntimeError("MONS credentials required")
+    return mons_request("/api/v1/auth/login/", {"phone":phone,"password":pwd})["tokens"]["access"]
+
 def mons_fetch():
     global mons_token
+    logger = logging.getLogger("uvicorn.error")
     path = "/api/v1/rating/seasons/" + mons_season + "/leaderboard/"
-    try:
-        raw = mons_request(path, token=mons_token)
-    except HTTPError as e:
-        if e.code != 401: raise
-        phone, pwd = os.getenv("MONS_PHONE"), os.getenv("MONS_PASSWORD")
-        if not phone or not pwd: raise RuntimeError("MONS credentials required")
-        mons_token = mons_request("/api/v1/auth/login/", {"phone":phone,"password":pwd})["tokens"]["access"]
-        raw = mons_request(path, token=mons_token)
-    if not isinstance(raw,list) or not raw: raise ValueError("Invalid leaderboard")
+    if not mons_token:
+        mons_token = mons_login()
+    else:
+        try:
+            raw = mons_request(path, token=mons_token)
+        except HTTPError as e:
+            if e.code != 401: raise
+            mons_token = mons_login()
+        else:
+            return mons_parse(raw)
+    return mons_parse(mons_request(path, token=mons_token))
+
+def mons_parse(raw):
+    logger = logging.getLogger("uvicorn.error")
+    logger.info("MONS leaderboard response type=%s size=%s", type(raw).__name__, len(raw) if isinstance(raw,(list,dict)) else "n/a")
+    if not isinstance(raw,list) or not raw:
+        if isinstance(raw,dict):
+            logger.warning("MONS leaderboard object keys: %s", sorted(raw.keys()))
+        raise ValueError("Invalid leaderboard")
     result = []
-    for row in raw:
-        name, rating, position = row["display_name"], row["rating"], row["position"]
-        if not isinstance(name,str) or not name.strip() or len(name)>80 or type(rating) is not int or not 0<=rating<=1000000000 or type(position) is not int:
-            raise ValueError("Invalid leaderboard row")
+    for index, row in enumerate(raw):
+        if not isinstance(row,dict):
+            raise ValueError("Invalid leaderboard row %s: expected object" % index)
+        name, rating, position = row.get("display_name"), row.get("rating"), row.get("position")
+        invalid = []
+        if not isinstance(name,str) or not name.strip() or len(name)>80: invalid.append("display_name")
+        if type(rating) is not int or not 0<=rating<=1000000000: invalid.append("rating")
+        if type(position) is not int: invalid.append("position")
+        if invalid:
+            logger.warning("MONS invalid row index=%s fields=%s types=%s", index, ",".join(invalid), ",".join(type(row.get(k)).__name__ for k in invalid))
+            raise ValueError("Invalid leaderboard row %s: %s" % (index, ",".join(invalid)))
         result.append({"name":name,"rating":rating,"position":position})
     return result
 def mons_snapshot(force=False):
