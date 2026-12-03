@@ -48,7 +48,7 @@ if(adding||$('rating').value.trim()==='')return;
 const b=$('add');adding=true;b.disabled=true;b.textContent='Добавляем…';b.classList.remove('added');
 try{
 await api('players','POST',{name:$('name').value,rating:Number($('rating').value),table:Number($('table').value)});
-$('name').value='';$('rating').value='';b.textContent='✓ Игрок добавлен';b.classList.add('added');$('message').textContent='';
+$('name').value='';$('rating').value='';monsSelected=false;monsMatches();b.textContent='✓ Игрок добавлен';b.classList.add('added');$('message').textContent='';
 try{await load()}catch(e){$('message').textContent='Игрок добавлен, но список не обновился. Обновите страницу.'}
 setTimeout(()=>{adding=false;b.classList.remove('added');b.textContent='Добавить игрока';render()},2000);
 }catch(e){adding=false;b.textContent='Добавить игрока';$('message').textContent=e instanceof TypeError?'Не удалось подключиться к серверу. Проверьте список игроков перед повторной попыткой.':e.message;render()}
@@ -91,4 +91,27 @@ $('historyResults').innerHTML=history.length?history.map(e=>'<details class="pan
 async function closeEvening(){if(!confirm('Завершить вечер и сохранить результаты? Игроки без бай-инов будут исключены из отчёта.'))return;await api('players','DELETE');await load();document.querySelector('nav button[data-tab="results"]').click()}
 $('clear').onclick=()=>run(closeEvening);
 $('closeEvening').onclick=()=>run(closeEvening);
-run(load);
+let monsPlayers=[],monsBusy=false,monsSelected=false;
+function monsMatches(){
+ const q=$('name').value.trim().toLocaleLowerCase('ru'),box=$('monsMatches');
+ const matches=q&&!monsSelected?monsPlayers.filter(p=>p.name.toLocaleLowerCase('ru').includes(q)).sort((a,b)=>Number(b.name.toLocaleLowerCase('ru').startsWith(q))-Number(a.name.toLocaleLowerCase('ru').startsWith(q))||a.position-b.position).slice(0,12):[];
+ box.replaceChildren();box.hidden=!matches.length;
+ for(const p of matches){
+  const b=document.createElement('button');b.type='button';b.className='mons-match';
+  const n=document.createElement('span'),r=document.createElement('strong');
+  n.textContent='#'+p.position+' · '+p.name;r.textContent=fmt(p.rating);
+  b.append(n,r);b.onclick=()=>{$('name').value=p.name;$('rating').value=p.rating;monsSelected=true;monsMatches();if(state)render(true)};box.append(b);
+ }
+}
+$('name').addEventListener('input',()=>{if(monsSelected){$('rating').value='';if(state)render(true)}monsSelected=false;monsMatches()});
+async function loadMons(force=false){
+ if(monsBusy)return;monsBusy=true;$('monsSync').disabled=true;
+ try{
+  const data=await api(force?'mons/sync':'mons',force?'POST':'GET');monsPlayers=data.players;
+  $('monsStatus').textContent=data.updated?monsPlayers.length+' игроков · '+(data.stale?'сохранённый кеш · ':'')+new Date(data.updated*1000).toLocaleString('ru-RU'):'Рейтинг недоступен. Можно ввести вручную.';
+  monsMatches();
+ }catch(e){$('monsStatus').textContent='Не удалось обновить рейтинг. Доступен ручной ввод.'}
+ finally{monsBusy=false;$('monsSync').disabled=false}
+}
+$('monsSync').onclick=()=>loadMons(true);
+run(load);loadMons();setInterval(()=>loadMons(),300000);
