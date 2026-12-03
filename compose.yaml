@@ -1,0 +1,12 @@
+services:
+  rating-chips:
+    build: .
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:8087:8000'
+    volumes:
+      - rating-data:/data
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+volumes:
+  rating-data:
