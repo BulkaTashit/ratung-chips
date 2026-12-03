@@ -1,5 +1,5 @@
 import os, sqlite3, json, secrets, time, threading
-from urllib.request import Request, build_opener, ProxyHandler
+from urllib.request import Request, urlopen
 import logging
 from urllib.error import HTTPError
 from uuid import UUID
@@ -222,9 +222,7 @@ def mons_request(path, payload=None, token=None):
     if token: headers["Authorization"] = "Bearer " + token
     if payload is not None: headers["Content-Type"] = "application/json"
     req = Request("https://monsclub.ru" + path, data=json.dumps(payload).encode() if payload is not None else None, headers=headers)
-    proxy = os.getenv("MONS_PROXY", "").strip()
-    opener = build_opener(ProxyHandler({"https": proxy} if proxy else {}))
-    with opener.open(req, timeout=20) as response:
+    with urlopen(req, timeout=20) as response:
         return json.load(response)
 def mons_fetch():
     global mons_token
