@@ -1,4 +1,7 @@
-import os, sqlite3, json, secrets
+import os, sqlite3, json, secrets, time, threading
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from uuid import UUID
 from contextlib import closing
 from pathlib import Path
 from fastapi import FastAPI, Depends, HTTPException
@@ -204,3 +207,58 @@ def clear():
     return {"ok":True}
 @app.get("/health")
 def health(): return {"status":"ok"}
+
+# Official MONS leaderboard: read-only, persistent last successful snapshot.
+mons_lock = threading.Lock()
+mons_token = None
+mons_attempt = 0
+mons_error = False
+mons_season = str(UUID(os.getenv("MONS_SEASON_ID", "1579ec86-174c-408f-87eb-cea76322d73a")))
+with closing(db()) as c, c:
+    c.execute("CREATE TABLE IF NOT EXISTS mons_cache (season TEXT PRIMARY KEY, updated REAL NOT NULL, data TEXT NOT NULL)")
+def mons_request(path, payload=None, token=None):
+    headers = {"Accept":"application/json"}
+    if token: headers["Authorization"] = "Bearer " + token
+    if payload is not None: headers["Content-Type"] = "application/json"
+    req = Request("https://monsclub.ru" + path, data=json.dumps(payload).encode() if payload is not None else None, headers=headers)
+    with urlopen(req, timeout=10) as response:
+        return json.load(response)
+def mons_fetch():
+    global mons_token
+    path = "/api/v1/rating/seasons/" + mons_season + "/leaderboard/"
+    try:
+        raw = mons_request(path, token=mons_token)
+    except HTTPError as e:
+        if e.code not in (401,403): raise
+        phone, pwd = os.getenv("MONS_PHONE"), os.getenv("MONS_PASSWORD")
+        if not phone or not pwd: raise RuntimeError("MONS credentials required")
+        mons_token = mons_request("/api/v1/auth/login/", {"phone":phone,"password":pwd})["tokens"]["access"]
+        raw = mons_request(path, token=mons_token)
+    if not isinstance(raw,list) or not raw: raise ValueError("Invalid leaderboard")
+    result = []
+    for row in raw:
+        name, rating, position = row["display_name"], row["rating"], row["position"]
+        if not isinstance(name,str) or not name.strip() or len(name)>80 or type(rating) is not int or not 0<=rating<=1000000000 or type(position) is not int:
+            raise ValueError("Invalid leaderboard row")
+        result.append({"name":name,"rating":rating,"position":position})
+    return result
+def mons_snapshot(force=False):
+    global mons_attempt, mons_error
+    with mons_lock, closing(db()) as c:
+        row = c.execute("SELECT updated,data FROM mons_cache WHERE season=?",(mons_season,)).fetchone()
+        now = time.time()
+        if (force or not row or now-row["updated"]>=300) and now-mons_attempt>=10:
+            mons_attempt = now
+            try:
+                data = mons_fetch()
+                with c:
+                    c.execute("INSERT OR REPLACE INTO mons_cache VALUES(?,?,?)",(mons_season,time.time(),json.dumps(data,ensure_ascii=False)))
+                mons_error = False
+                row = c.execute("SELECT updated,data FROM mons_cache WHERE season=?",(mons_season,)).fetchone()
+            except Exception:
+                mons_error = True
+        return {"players":json.loads(row["data"]) if row else [],"updated":row["updated"] if row else None,"stale":mons_error or not row or time.time()-row["updated"]>=300}
+@app.get("/api/mons",dependencies=[Depends(auth)])
+def mons_list(): return mons_snapshot()
+@app.post("/api/mons/sync",dependencies=[Depends(auth)])
+def mons_sync(): return mons_snapshot(True)
