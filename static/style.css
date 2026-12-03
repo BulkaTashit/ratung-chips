@@ -23,4 +23,4 @@ nav button{min-width:0;padding-inline:5px;font-size:clamp(11px,3.2vw,16px)}.resu
 
 #cards[hidden],body.results-view #cards,main:has(nav button[data-tab="results"].active) #cards{display:none!important}
 
-main:has(nav button[data-tab="roster"].active) #cards{display:none!important}
+
