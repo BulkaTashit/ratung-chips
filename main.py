@@ -83,7 +83,7 @@ app.mount("/static",StaticFiles(directory=base/"static"),name="static")
 @app.get("/api/state",dependencies=[Depends(auth)])
 def state():
     with closing(db()) as c:
-        return {"rules":rules(c),"players":[dict(p) for p in c.execute("SELECT * FROM players ORDER BY id")],"tables":[table_totals(c,i) for i in range(3)]}
+        return {"rules":rules(c),"players":[dict(p) for p in c.execute("SELECT players.*, (SELECT stack FROM transfers WHERE player_id=players.id ORDER BY id DESC LIMIT 1) AS transferred_stack FROM players ORDER BY id")],"tables":[table_totals(c,i) for i in range(3)]}
 @app.put("/api/rules",dependencies=[Depends(auth)])
 def update(s:Rules):
     with closing(db()) as c,c:
@@ -157,6 +157,7 @@ def remove(pid:int):
         c.execute("BEGIN IMMEDIATE")
         c.execute("DELETE FROM players WHERE id=? AND spent=0",(pid,))
         if not c.total_changes: raise HTTPException(409,"Удалить можно только игрока без внесённых бай-инов")
+        c.execute("DELETE FROM transfers WHERE player_id=?",(pid,))
     return {"ok":True}
 @app.delete("/api/players",dependencies=[Depends(auth)])
 def clear():
