@@ -6,9 +6,9 @@ function calc(r,i,s){let t=s.tiers[i],limit=Math.min(Math.floor(r*s.percent/100)
 function render(reset=false){let s=draft,r=Math.max(0,Number($('rating').value)||0),k=category(r,s),old=$('table').value;
 $('cards').innerHTML=s.tiers.map((t,i)=>{let n=state.players.filter(p=>p.seat_table===i).length;let metric=(a,b)=>'<div class="metric"><span>'+a+'</span><strong>'+b+'</strong></div>';return '<div class="panel tier-'+i+'"><div class="tier-head"><span class="suit">'+['♦','♣','♠'][i]+'</span><div><h3>'+esc(t.name)+' Table</h3><small>'+['До '+fmt(s.silver-1),fmt(s.silver)+' – '+fmt(s.gold-1),'От '+fmt(s.gold)][i]+'</small></div></div>'+metric('Блайнды',Math.floor(t.bb/2)+'/'+t.bb)+metric('Минимальный бай-ин',fmt(t.bb*t.min_bb))+metric('Максимальный бай-ин',fmt(t.bb*t.max_bb))+metric('Лимит на вечер',fmt(t.cap))+'<div class="seats">'+Array.from({length:10},(_,j)=>'<span class="seat '+(j<n?'occupied':'')+'"></span>').join('')+'</div><p class="hint">'+n+' / 10 мест занято</p></div>'}).join('');
 let opts=[0,1,2].filter(i=>i===k||s.lower&&i<k);$('table').innerHTML=opts.map(i=>'<option value="'+i+'">'+['♦','♣','♠'][i]+' '+esc(s.tiers[i].name)+'</option>').join('');$('table').value=!reset&&old!==''&&opts.includes(+old)?old:k;
-let i=+$('table').value,v=calc(r,i,s);$('table').dataset.tier=i;if(!previewReady){$('previewPercent').value=s.percent;$('previewCap').value=30000;previewReady=true}
-let pct=Number($('previewPercent').value),cap=Number($('previewCap').value),limit=Math.min(Math.floor(r*pct/100),cap,s.tiers[i].cap),full=s.tiers[i].bb*s.tiers[i].max_bb;
-$('percentValue').textContent=pct+'%';$('capValue').textContent=fmt(cap);
+let i=+$('table').value,v=calc(r,i,s);$('tableChoices').innerHTML=s.tiers.map((t,n)=>'<button type="button" data-choice="'+n+'" aria-pressed="'+(n===i)+'" '+(opts.includes(n)?'':'disabled')+'>'+['♦','♣','♠'][n]+' '+esc(t.name)+'</button>').join('');if(!previewReady){$('previewPercent').value=s.percent;previewReady=true}
+let pct=Number($('previewPercent').value),limit=Math.min(Math.floor(r*pct/100),s.tiers[i].cap),full=s.tiers[i].bb*s.tiers[i].max_bb;
+$('percentValue').textContent=pct+'%';
 let stat=(a,b,cls='')=>'<div><small>'+a+'</small><strong class="'+cls+'">'+b+'</strong></div>';
 $('result').innerHTML='<p>Категория игрока по рейтингу: <strong class="rating-tier" data-tier="'+k+'">'+['♦','♣','♠'][k]+' '+esc(s.tiers[k].name)+'</strong></p><div class="stats">'+stat('Доступно на вечер',fmt(limit),'positive')+stat('Рейтинг при полном проигрыше',fmt(r-limit))+stat('Полных бай-инов по '+fmt(full),full>0?Math.floor(limit/full):0)+stat('Максимальная потеря рейтинга',r>0?(limit/r*100).toFixed(1)+'%':'0%')+'</div>';
 $('actual').textContent='По сохранённым правилам: лимит '+fmt(calc(r,i,state.rules).limit)+'; вход '+fmt(calc(r,i,state.rules).min)+' – '+fmt(calc(r,i,state.rules).max)+'.';
@@ -29,8 +29,8 @@ function settings(){let s=draft;const field=(label,key,val,type='number')=>'<lab
 async function load(){state=await api('state');draft=structuredClone(state.rules);settings();render(true)}
 async function run(fn){try{$('message').textContent='';await fn()}catch(e){$('message').textContent=e instanceof TypeError?'Не удалось подключиться к серверу. Проверьте интернет и повторите попытку.':e.message}}
 $('rules').oninput=e=>{if(e.target.id==='lower')draft.lower=e.target.checked;else if(e.target.dataset.key){let keys=e.target.dataset.key.split('.'),o=draft;while(keys.length>1)o=o[keys.shift()];o[keys[0]]=e.target.type==='number'?Number(e.target.value):e.target.value}render()};
-$('rating').oninput=()=>render(true);$('table').onchange=()=>render();
-document.querySelectorAll('nav button').forEach(b=>{b.classList.toggle('active',b.dataset.tab==='calc');b.onclick=()=>{['calc','roster','settings'].forEach(id=>$(id).hidden=id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b));$(b.dataset.tab).scrollIntoView({block:'start',behavior:'smooth'})}});$('previewPercent').oninput=$('previewCap').oninput=()=>render();
+$('rating').oninput=()=>render(true);$('tableChoices').onclick=e=>{const b=e.target.closest('button[data-choice]');if(!b||b.disabled)return;$('table').value=b.dataset.choice;render()};
+document.querySelectorAll('nav button').forEach(b=>{b.classList.toggle('active',b.dataset.tab==='calc');b.onclick=()=>{['calc','roster','settings'].forEach(id=>$(id).hidden=id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b));$(b.dataset.tab).scrollIntoView({block:'start',behavior:'smooth'})}});$('previewPercent').oninput=()=>render();
 $('save').onclick=async()=>{
 const b=$('save');if(b.disabled)return;
 b.disabled=true;b.textContent='Сохраняем…';$('message').textContent='';
