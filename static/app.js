@@ -13,6 +13,7 @@ let stat=(a,b,cls='')=>'<div><small>'+a+'</small><strong class="'+cls+'">'+b+'</
 $('result').innerHTML='<p>Категория игрока по рейтингу: <strong class="rating-tier" data-tier="'+k+'">'+['♦','♣','♠'][k]+' '+esc(s.tiers[k].name)+'</strong></p><div class="stats">'+stat('Доступно на вечер',fmt(limit),'positive')+stat('Рейтинг при полном проигрыше',fmt(r-limit))+stat('Полных бай-инов по '+fmt(full),full>0?Math.floor(limit/full):0)+stat('Максимальная потеря рейтинга',r>0?(limit/r*100).toFixed(1)+'%':'0%')+'</div>';
 $('actual').textContent='По сохранённым правилам: лимит '+fmt(calc(r,i,state.rules).limit)+'; вход '+fmt(calc(r,i,state.rules).min)+' – '+fmt(calc(r,i,state.rules).max)+'.';
 $('add').disabled=adding||v.max<v.min||state.players.filter(p=>p.seat_table===i).length>=10||JSON.stringify(draft)!==JSON.stringify(state.rules);
+if($('rating').value.trim()===''){$('result').innerHTML='<p class="hint">Введите рейтинг игрока для расчёта.</p>';$('actual').textContent='';$('tableChoices').querySelectorAll('button').forEach(b=>{b.disabled=true;b.setAttribute('aria-pressed','false')});$('add').disabled=true;}
 renderRoster()}
 let rosterTier=0,expandedPlayer=null,showMap=false;
 function renderRoster(){
@@ -43,11 +44,11 @@ await new Promise(resolve=>setTimeout(resolve,2000));
 finally{b.classList.remove('added');b.textContent='Сохранить правила';b.disabled=false}
 };
 $('add').onclick=async()=>{
-if(adding)return;
+if(adding||$('rating').value.trim()==='')return;
 const b=$('add');adding=true;b.disabled=true;b.textContent='Добавляем…';b.classList.remove('added');
 try{
 await api('players','POST',{name:$('name').value,rating:Number($('rating').value),table:Number($('table').value)});
-$('name').value='';b.textContent='✓ Игрок добавлен';b.classList.add('added');$('message').textContent='';
+$('name').value='';$('rating').value='';b.textContent='✓ Игрок добавлен';b.classList.add('added');$('message').textContent='';
 try{await load()}catch(e){$('message').textContent='Игрок добавлен, но список не обновился. Обновите страницу.'}
 setTimeout(()=>{adding=false;b.classList.remove('added');b.textContent='Добавить игрока';render()},2000);
 }catch(e){adding=false;b.textContent='Добавить игрока';$('message').textContent=e instanceof TypeError?'Не удалось подключиться к серверу. Проверьте список игроков перед повторной попыткой.':e.message;render()}
