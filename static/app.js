@@ -86,8 +86,15 @@ async function renderResults(){
 const history=await api('evenings'),active=state.players.filter(p=>p.final_stack===null&&p.spent>0).length,ready=state.players.some(p=>p.final_stack!==null)&&!active&&state.tables.every(t=>t.balance===0);
 $('currentResults').innerHTML=state.players.length?report(state.players,state.rules.tiers)+'<p class="hint">'+(ready?'Баланс всех столов сходится. Можно завершить вечер.':'Предварительные итоги. Активных играющих: '+active)+'</p>':'<p class="hint">Нет текущего игрового вечера.</p>';
 $('closeEvening').disabled=!ready;
-$('historyResults').innerHTML=history.length?history.map(e=>'<details class="panel"><summary>Вечер №'+e.id+' · '+esc(new Date(e.ended_at.replace(' ','T')+'Z').toLocaleString('ru-RU'))+'</summary>'+report(e.players,e.rules.tiers)+'</details>').join(''):'<p class="hint">История пока пуста.</p>';
+$('historyResults').innerHTML=history.length?history.map(e=>'<details class="panel"><summary>Вечер №'+e.id+' · '+esc(new Date(e.ended_at.replace(' ','T')+'Z').toLocaleString('ru-RU'))+'</summary>'+report(e.players,e.rules.tiers)+'<button type="button" class="delete-evening" data-evening="'+e.id+'">🗑 Удалить вечер</button></details>').join(''):'<p class="hint">История пока пуста.</p>';
 }
+$('historyResults').onclick=e=>{
+ const b=e.target.closest('button[data-evening]');if(!b||b.disabled)return;
+ const id=Number(b.dataset.evening);
+ if(!confirm('Удалить вечер №'+id+'? Все его результаты будут удалены без возможности восстановления.'))return;
+ b.disabled=true;
+ run(async()=>{try{await api('evenings/'+id,'DELETE');await renderResults()}finally{b.disabled=false}});
+};
 async function closeEvening(){if(!confirm('Завершить вечер и сохранить результаты? Игроки без бай-инов будут исключены из отчёта.'))return;await api('players','DELETE');await load();document.querySelector('nav button[data-tab="results"]').click()}
 $('clear').onclick=()=>run(closeEvening);
 $('closeEvening').onclick=()=>run(closeEvening);
