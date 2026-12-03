@@ -4,3 +4,4 @@
 
 #add.added,#add.added:disabled{background:#21864e;color:#fff;opacity:1}#add{transition:background .18s,color .18s}
 #save.added,#save.added:disabled{background:#21864e;color:#fff;opacity:1}#save{transition:background .18s,color .18s}
+#table[data-tier='0'],.rating-tier[data-tier='0']{color:#c48b63}#table[data-tier='1'],.rating-tier[data-tier='1']{color:#b7c1d0}#table[data-tier='2'],.rating-tier[data-tier='2']{color:#e5c373}#table option{color:#eee}.rating-tier{white-space:nowrap;font-weight:700}
