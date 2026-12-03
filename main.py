@@ -1,5 +1,6 @@
 import os, sqlite3, json, secrets, time, threading
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener, ProxyHandler
+import logging
 from urllib.error import HTTPError
 from uuid import UUID
 from contextlib import closing
@@ -221,7 +222,9 @@ def mons_request(path, payload=None, token=None):
     if token: headers["Authorization"] = "Bearer " + token
     if payload is not None: headers["Content-Type"] = "application/json"
     req = Request("https://monsclub.ru" + path, data=json.dumps(payload).encode() if payload is not None else None, headers=headers)
-    with urlopen(req, timeout=10) as response:
+    proxy = os.getenv("MONS_PROXY", "").strip()
+    opener = build_opener(ProxyHandler({"https": proxy} if proxy else {}))
+    with opener.open(req, timeout=20) as response:
         return json.load(response)
 def mons_fetch():
     global mons_token
@@ -247,7 +250,7 @@ def mons_snapshot(force=False):
     with mons_lock, closing(db()) as c:
         row = c.execute("SELECT updated,data FROM mons_cache WHERE season=?",(mons_season,)).fetchone()
         now = time.time()
-        if (force or not row or now-row["updated"]>=300) and now-mons_attempt>=10:
+        if (force or not row or now-row["updated"]>=1800) and now-mons_attempt>=10:
             mons_attempt = now
             try:
                 data = mons_fetch()
@@ -255,9 +258,10 @@ def mons_snapshot(force=False):
                     c.execute("INSERT OR REPLACE INTO mons_cache VALUES(?,?,?)",(mons_season,time.time(),json.dumps(data,ensure_ascii=False)))
                 mons_error = False
                 row = c.execute("SELECT updated,data FROM mons_cache WHERE season=?",(mons_season,)).fetchone()
-            except Exception:
+            except Exception as exc:
+                logging.getLogger("uvicorn.error").warning("MONS sync failed: %s (HTTP status: %s)", type(exc).__name__, getattr(exc, "code", "n/a"))
                 mons_error = True
-        return {"players":json.loads(row["data"]) if row else [],"updated":row["updated"] if row else None,"stale":mons_error or not row or time.time()-row["updated"]>=300}
+        return {"players":json.loads(row["data"]) if row else [],"updated":row["updated"] if row else None,"stale":mons_error or not row or time.time()-row["updated"]>=1800}
 @app.get("/api/mons",dependencies=[Depends(auth)])
 def mons_list(): return mons_snapshot()
 @app.post("/api/mons/sync",dependencies=[Depends(auth)])
