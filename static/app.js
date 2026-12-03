@@ -28,7 +28,7 @@ try{
 await api('players','POST',{name:$('name').value,rating:Number($('rating').value),table:Number($('table').value)});
 $('name').value='';b.textContent='✓ Игрок добавлен';b.classList.add('added');$('message').textContent='Игрок успешно добавлен';
 try{await load()}catch(e){$('message').textContent='Игрок добавлен, но список не обновился. Обновите страницу.'}
-setTimeout(()=>{adding=false;b.classList.remove('added');b.textContent='Добавить игрока';render()},1000);
+setTimeout(()=>{adding=false;b.classList.remove('added');b.textContent='Добавить игрока';render()},2000);
 }catch(e){adding=false;b.textContent='Добавить игрока';$('message').textContent=e instanceof TypeError?'Не удалось подключиться к серверу. Проверьте список игроков перед повторной попыткой.':e.message;render()}
 };
 $('players').onclick=e=>{let a=e.target.dataset.action,id=e.target.dataset.id;if(!a)return;run(async()=>{if(a==='delete'){await api('players/'+id,'DELETE')}else{let v=prompt(a==='buyin'?'Количество очков для входа':'Итоговый стек');if(v===null||v.trim()==='')return;await api('players/'+id+'/'+a,'POST',{amount:Number(v)})}await load()})};
