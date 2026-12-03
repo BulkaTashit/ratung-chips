@@ -52,6 +52,19 @@ with closing(db()) as c, c:
     c.execute("CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
     c.execute("INSERT OR IGNORE INTO rules VALUES (1,?)",(default.model_dump_json(),))
     c.execute("CREATE TABLE IF NOT EXISTS players (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, rating INTEGER NOT NULL, seat_table INTEGER NOT NULL, spent INTEGER NOT NULL DEFAULT 0, final_stack INTEGER)")
+    c.execute("CREATE TABLE IF NOT EXISTS transfers (id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL, source INTEGER NOT NULL, target INTEGER NOT NULL, stack INTEGER NOT NULL, spent_at_move INTEGER NOT NULL)")
+def table_totals(c,i):
+    a=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0) FROM players WHERE seat_table=?",(i,)).fetchone()
+    # Buy-ins follow the player row; compensate for historical moves.
+    incoming=a[0]
+    outgoing=a[1]
+    for t in c.execute("SELECT * FROM transfers WHERE source=? OR target=?",(i,i)):
+        if t["source"]==i:
+            incoming+=t["spent_at_move"]
+            outgoing+=t["stack"]
+        if t["target"]==i:
+            incoming+=t["stack"]-t["spent_at_move"]
+    return {"in":incoming,"out":outgoing,"balance":incoming-outgoing}
 def rules(c): return Rules.model_validate_json(c.execute("SELECT data FROM rules WHERE id=1").fetchone()[0])
 def category(r,s): return 2 if r>=s.gold else 1 if r>=s.silver else 0
 def calc(r,i,s):
@@ -70,7 +83,7 @@ app.mount("/static",StaticFiles(directory=base/"static"),name="static")
 @app.get("/api/state",dependencies=[Depends(auth)])
 def state():
     with closing(db()) as c:
-        return {"rules":rules(c),"players":[dict(p) for p in c.execute("SELECT * FROM players ORDER BY id")]}
+        return {"rules":rules(c),"players":[dict(p) for p in c.execute("SELECT * FROM players ORDER BY id")],"tables":[table_totals(c,i) for i in range(3)]}
 @app.put("/api/rules",dependencies=[Depends(auth)])
 def update(s:Rules):
     with closing(db()) as c,c:
@@ -90,17 +103,25 @@ def add(p:Player):
     return {"ok":True}
 class Transfer(BaseModel):
     table: int = Field(ge=0,le=2)
+    stack: int = Field(default=0,ge=0,le=30000000000)
+    source: int = Field(ge=0,le=2)
 @app.post("/api/players/{pid}/transfer",dependencies=[Depends(auth)])
 def transfer(pid:int,a:Transfer):
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
         p=c.execute("SELECT * FROM players WHERE id=?",(pid,)).fetchone()
         if not p: raise HTTPException(404,"Игрок не найден")
-        if p["spent"] or p["final_stack"] is not None: raise HTTPException(409,"Пересадка доступна только до первого бай-ина")
+        if p["final_stack"] is not None: raise HTTPException(409,"Игрок уже завершил игру")
+        if p["seat_table"]!=a.source: raise HTTPException(409,"Стол игрока изменился, обновите данные")
         if p["seat_table"]==a.table: raise HTTPException(400,"Игрок уже за этим столом")
         v=calc(p["rating"],a.table,rules(c))
         if not v["allowed"] or v["max"]<v["min"]: raise HTTPException(400,"Игрок не подходит для выбранного стола")
         if c.execute("SELECT COUNT(*) FROM players WHERE seat_table=?",(a.table,)).fetchone()[0]>=10: raise HTTPException(409,"За столом нет свободных мест")
+        balance=table_totals(c,a.source)["balance"]
+        if (not p["spent"] and a.stack) or a.stack>balance: raise HTTPException(400,"Недопустимый стек для пересадки")
+        others=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND id<>? AND spent>0 AND final_stack IS NULL",(a.source,pid)).fetchone()[0]
+        if not others and a.stack!=balance: raise HTTPException(400,"Последний играющий участник должен перенести весь остаток фишек стола")
+        c.execute("INSERT INTO transfers(player_id,source,target,stack,spent_at_move) VALUES(?,?,?,?,?)",(pid,a.source,a.table,a.stack,p["spent"]))
         c.execute("UPDATE players SET seat_table=? WHERE id=?",(a.table,pid))
     return {"ok":True}
 @app.post("/api/players/{pid}/buyin",dependencies=[Depends(auth)])
@@ -120,11 +141,14 @@ def finish(pid:int,a:Amount):
         p=c.execute("SELECT * FROM players WHERE id=?",(pid,)).fetchone()
         if not p: raise HTTPException(404, "Игрок не найден")
         if p["final_stack"] is not None or p["spent"]==0: raise HTTPException(400,"Игрок ещё не внёс бай-ин или уже завершил игру")
-        total=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0) FROM players WHERE seat_table=?",(p["seat_table"],)).fetchone()
+        t=table_totals(c,p["seat_table"])
+        total=(t["in"],t["out"])
         if a.amount>total[0]-total[1]:
             remaining=total[0]-total[1]
             fmt=lambda n: format(n,",").replace(","," ")
             raise HTTPException(400, f"Невозможно завершить игру: за стол внесено {fmt(total[0])} фишек, уже выведено {fmt(total[1])}. Доступно для вывода: {fmt(remaining)}. Вы указали {fmt(a.amount)} (превышение на {fmt(a.amount-remaining)}). Проверьте итоговый стек и внесённые бай-ины всех игроков.")
+        others=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND id<>? AND spent>0 AND final_stack IS NULL",(p["seat_table"],pid)).fetchone()[0]
+        if not others and a.amount!=total[0]-total[1]: raise HTTPException(400,"Последний игрок должен вывести весь остаток фишек стола")
         c.execute("UPDATE players SET final_stack=? WHERE id=?",(a.amount,pid))
     return {"ok":True}
 @app.delete("/api/players/{pid}",dependencies=[Depends(auth)])
@@ -140,7 +164,8 @@ def clear():
         c.execute("BEGIN IMMEDIATE")
         for i in range(3):
             a=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0),SUM(CASE WHEN spent>0 AND final_stack IS NULL THEN 1 ELSE 0 END) FROM players WHERE seat_table=?",(i,)).fetchone()
-            if a[0]!=a[1] or a[2]: raise HTTPException(409,"Сначала завершите игру всех участников и сверяйте баланс фишек каждого стола")
+            if table_totals(c,i)["balance"]!=0 or a[2]: raise HTTPException(409,"Сначала завершите игру всех участников и сверяйте баланс фишек каждого стола")
+        c.execute("DELETE FROM transfers")
         c.execute("DELETE FROM players")
     return {"ok":True}
 @app.get("/health")
