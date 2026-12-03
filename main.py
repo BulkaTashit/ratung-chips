@@ -3,18 +3,22 @@ from contextlib import closing
 from pathlib import Path
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
 app = FastAPI(title="Rating Chips")
-security = HTTPBasic()
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    return JSONResponse(status_code=422, content={"detail":"Проверьте введённые данные: заполните обязательные поля, соблюдайте допустимые значения и вводите целые числа."})
+security = HTTPBasic(auto_error=False)
 password = os.environ.get("ADMIN_PASSWORD", "")
 db_path = os.environ.get("DB_PATH", "rating.db")
 base = Path(__file__).parent
-def auth(c: HTTPBasicCredentials = Depends(security)):
-    if not password or not secrets.compare_digest(c.username.encode(), b"admin") or not secrets.compare_digest(c.password.encode(), password.encode()):
-        raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate":"Basic"})
+def auth(c: HTTPBasicCredentials | None = Depends(security)):
+    if c is None or not password or not secrets.compare_digest(c.username.encode(), b"admin") or not secrets.compare_digest(c.password.encode(), password.encode()):
+        raise HTTPException(401, "Неверный логин или пароль", headers={"WWW-Authenticate":"Basic"})
 def db():
     conn = sqlite3.connect(db_path, timeout=10)
     conn.row_factory = sqlite3.Row
@@ -28,7 +32,7 @@ class Tier(BaseModel):
     cap: int = Field(ge=0,le=1000000000)
     @model_validator(mode="after")
     def check(self):
-        if self.max_bb < self.min_bb: raise ValueError("Invalid buy-in range")
+        if self.max_bb < self.min_bb: raise ValueError("Максимальный бай-ин не может быть меньше минимального")
         return self
 class Rules(BaseModel):
     silver: int = Field(gt=0,le=1000000000)
@@ -38,7 +42,7 @@ class Rules(BaseModel):
     tiers: list[Tier] = Field(min_length=3,max_length=3)
     @model_validator(mode="after")
     def check(self):
-        if self.gold <= self.silver: raise ValueError("Gold must exceed Silver")
+        if self.gold <= self.silver: raise ValueError("Порог Gold должен быть выше порога Silver")
         return self
 default = Rules(silver=75000,gold=150000,percent=15,lower=True,tiers=[
     Tier(name=n,bb=b,min_bb=50,max_bb=100,cap=c) for n,b,c in [("Bronze",50,10000),("Silver",100,20000),("Gold",200,40000)]])
@@ -69,7 +73,7 @@ def state():
 def update(s:Rules):
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
-        if c.execute("SELECT COUNT(*) FROM players").fetchone()[0]: raise HTTPException(409,"Clear roster before changing rules")
+        if c.execute("SELECT COUNT(*) FROM players").fetchone()[0]: raise HTTPException(409,"Перед изменением правил очистите рассадку")
         c.execute("UPDATE rules SET data=? WHERE id=1",(s.model_dump_json(),))
     return {"ok":True}
 @app.post("/api/players",dependencies=[Depends(auth)])
@@ -77,19 +81,19 @@ def add(p:Player):
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
         v=calc(p.rating,p.table,rules(c))
-        if not p.name.strip() or not v["allowed"] or v["max"]<v["min"]: raise HTTPException(400,"Player not eligible")
-        if c.execute("SELECT COUNT(*) FROM players WHERE seat_table=?",(p.table,)).fetchone()[0]>=10: raise HTTPException(409,"Table full")
+        if not p.name.strip() or not v["allowed"] or v["max"]<v["min"]: raise HTTPException(400,"Игрок не подходит для выбранного стола или его лимит меньше минимального бай-ина")
+        if c.execute("SELECT COUNT(*) FROM players WHERE seat_table=?",(p.table,)).fetchone()[0]>=10: raise HTTPException(409,"За столом нет свободных мест")
         try: c.execute("INSERT INTO players(name,rating,seat_table) VALUES(?,?,?)",(p.name.strip(),p.rating,p.table))
-        except sqlite3.IntegrityError: raise HTTPException(409,"Duplicate player")
+        except sqlite3.IntegrityError: raise HTTPException(409,"Игрок с таким именем уже зарегистрирован")
     return {"ok":True}
 @app.post("/api/players/{pid}/buyin",dependencies=[Depends(auth)])
 def buyin(pid:int,a:Amount):
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
         p=c.execute("SELECT * FROM players WHERE id=?",(pid,)).fetchone()
-        if not p: raise HTTPException(404)
+        if not p: raise HTTPException(404, "Игрок не найден")
         v=calc(p["rating"],p["seat_table"],rules(c))
-        if p["final_stack"] is not None or not v["min"]<=a.amount<=v["max"] or p["spent"]+a.amount>v["limit"]: raise HTTPException(400,"Invalid buy-in or limit exceeded")
+        if p["final_stack"] is not None or not v["min"]<=a.amount<=v["max"] or p["spent"]+a.amount>v["limit"]: raise HTTPException(400,"Недопустимый бай-ин, превышен лимит на вечер или игра уже завершена")
         c.execute("UPDATE players SET spent=spent+? WHERE id=?",(a.amount,pid))
     return {"ok":True}
 @app.post("/api/players/{pid}/finish",dependencies=[Depends(auth)])
@@ -97,10 +101,10 @@ def finish(pid:int,a:Amount):
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
         p=c.execute("SELECT * FROM players WHERE id=?",(pid,)).fetchone()
-        if not p: raise HTTPException(404)
-        if p["final_stack"] is not None or p["spent"]==0: raise HTTPException(400,"No active buy-in")
+        if not p: raise HTTPException(404, "Игрок не найден")
+        if p["final_stack"] is not None or p["spent"]==0: raise HTTPException(400,"Игрок ещё не внёс бай-ин или уже завершил игру")
         total=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0) FROM players WHERE seat_table=?",(p["seat_table"],)).fetchone()
-        if a.amount>total[0]-total[1]: raise HTTPException(400,"Stack exceeds table chip pool")
+        if a.amount>total[0]-total[1]: raise HTTPException(400,"Итоговый стек превышает остаток фишек стола")
         c.execute("UPDATE players SET final_stack=? WHERE id=?",(a.amount,pid))
     return {"ok":True}
 @app.delete("/api/players/{pid}",dependencies=[Depends(auth)])
@@ -108,7 +112,7 @@ def remove(pid:int):
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
         c.execute("DELETE FROM players WHERE id=? AND spent=0",(pid,))
-        if not c.total_changes: raise HTTPException(409,"Only unused registrations can be removed")
+        if not c.total_changes: raise HTTPException(409,"Удалить можно только игрока без внесённых бай-инов")
     return {"ok":True}
 @app.delete("/api/players",dependencies=[Depends(auth)])
 def clear():
@@ -116,7 +120,7 @@ def clear():
         c.execute("BEGIN IMMEDIATE")
         for i in range(3):
             a=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0),SUM(CASE WHEN spent>0 AND final_stack IS NULL THEN 1 ELSE 0 END) FROM players WHERE seat_table=?",(i,)).fetchone()
-            if a[0]!=a[1] or a[2]: raise HTTPException(409,"Finish all players and reconcile chips first")
+            if a[0]!=a[1] or a[2]: raise HTTPException(409,"Сначала завершите игру всех участников и сверяйте баланс фишек каждого стола")
         c.execute("DELETE FROM players")
     return {"ok":True}
 @app.get("/health")
