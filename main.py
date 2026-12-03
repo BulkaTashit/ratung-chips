@@ -55,6 +55,7 @@ with closing(db()) as c, c:
     c.execute("CREATE TABLE IF NOT EXISTS transfers (id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL, source INTEGER NOT NULL, target INTEGER NOT NULL, stack INTEGER NOT NULL, spent_at_move INTEGER NOT NULL)")
     if "withdrawn" not in {r["name"] for r in c.execute("PRAGMA table_info(transfers)")}:
         c.execute("ALTER TABLE transfers ADD COLUMN withdrawn INTEGER NOT NULL DEFAULT 0")
+    c.execute("CREATE TABLE IF NOT EXISTS evenings (id INTEGER PRIMARY KEY, ended_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, data TEXT NOT NULL)")
 def table_totals(c,i):
     a=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0) FROM players WHERE seat_table=?",(i,)).fetchone()
     # Buy-ins follow the player row; compensate for historical moves.
@@ -99,7 +100,7 @@ def add(p:Player):
         c.execute("BEGIN IMMEDIATE")
         v=calc(p.rating,p.table,rules(c))
         if not p.name.strip() or not v["allowed"] or v["max"]<v["min"]: raise HTTPException(400,"Игрок не подходит для выбранного стола или его лимит меньше минимального бай-ина")
-        if c.execute("SELECT COUNT(*) FROM players WHERE seat_table=?",(p.table,)).fetchone()[0]>=10: raise HTTPException(409,"За столом нет свободных мест")
+        if c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL",(p.table,)).fetchone()[0]>=10: raise HTTPException(409,"За столом нет свободных мест")
         try: c.execute("INSERT INTO players(name,rating,seat_table) VALUES(?,?,?)",(p.name.strip(),p.rating,p.table))
         except sqlite3.IntegrityError: raise HTTPException(409,"Игрок с таким именем уже зарегистрирован")
     return {"ok":True}
@@ -119,11 +120,11 @@ def transfer(pid:int,a:Transfer):
         if p["seat_table"]==a.table: raise HTTPException(400,"Игрок уже за этим столом")
         v=calc(p["rating"],a.table,rules(c))
         if not v["allowed"] or v["max"]<v["min"]: raise HTTPException(400,"Игрок не подходит для выбранного стола")
-        if c.execute("SELECT COUNT(*) FROM players WHERE seat_table=?",(a.table,)).fetchone()[0]>=10: raise HTTPException(409,"За столом нет свободных мест")
+        if c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL",(a.table,)).fetchone()[0]>=10: raise HTTPException(409,"За столом нет свободных мест")
         balance=table_totals(c,a.source)["balance"]
         actual=a.stack if a.actual_stack is None else a.actual_stack
         if (not p["spent"] and actual) or a.stack>actual or actual>balance: raise HTTPException(400,"Недопустимый стек для пересадки")
-        others=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND id<>? AND spent>0 AND final_stack IS NULL",(a.source,pid)).fetchone()[0]
+        others=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL AND id<>? AND spent>0 AND final_stack IS NULL",(a.source,pid)).fetchone()[0]
         if not others and actual!=balance: raise HTTPException(400,"Последний играющий участник должен указать весь остаток фишек стола")
         c.execute("INSERT INTO transfers(player_id,source,target,stack,spent_at_move,withdrawn) VALUES(?,?,?,?,?,?)",(pid,a.source,a.table,a.stack,p["spent"],actual-a.stack))
         c.execute("UPDATE players SET seat_table=? WHERE id=?",(a.table,pid))
@@ -151,10 +152,31 @@ def finish(pid:int,a:Amount):
             remaining=total[0]-total[1]
             fmt=lambda n: format(n,",").replace(","," ")
             raise HTTPException(400, f"Невозможно завершить игру: за стол внесено {fmt(total[0])} фишек, уже выведено {fmt(total[1])}. Доступно для вывода: {fmt(remaining)}. Вы указали {fmt(a.amount)} (превышение на {fmt(a.amount-remaining)}). Проверьте итоговый стек и внесённые бай-ины всех игроков.")
-        others=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND id<>? AND spent>0 AND final_stack IS NULL",(p["seat_table"],pid)).fetchone()[0]
+        others=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND final_stack IS NULL AND id<>? AND spent>0 AND final_stack IS NULL",(p["seat_table"],pid)).fetchone()[0]
         if not others and a.amount!=total[0]-total[1]: raise HTTPException(400,"Последний игрок должен вывести весь остаток фишек стола")
         c.execute("UPDATE players SET final_stack=? WHERE id=?",(a.amount,pid))
     return {"ok":True}
+@app.post("/api/players/{pid}/rating",dependencies=[Depends(auth)])
+def edit_rating(pid:int,a:Amount):
+    with closing(db()) as c,c:
+        c.execute("BEGIN IMMEDIATE")
+        p=c.execute("SELECT * FROM players WHERE id=?",(pid,)).fetchone()
+        if not p: raise HTTPException(404,"Игрок не найден")
+        s=rules(c)
+        visits=[(t["source"],t["spent_at_move"]) for t in c.execute("SELECT * FROM transfers WHERE player_id=? ORDER BY id",(pid,))]
+        visits.append((p["seat_table"],p["spent"]))
+        previous=0
+        for i,spent in visits:
+            v=calc(a.amount,i,s)
+            if not v["allowed"] or v["max"]<v["min"] or (spent>previous and spent>v["limit"]):
+                raise HTTPException(400,"Новый рейтинг не соответствует категории или уже внесённым бай-инам")
+            previous=spent
+        c.execute("UPDATE players SET rating=? WHERE id=?",(a.amount,pid))
+    return {"ok":True}
+@app.get("/api/evenings",dependencies=[Depends(auth)])
+def evenings():
+    with closing(db()) as c:
+        return [{"id":r["id"],"ended_at":r["ended_at"],**json.loads(r["data"])} for r in c.execute("SELECT * FROM evenings ORDER BY id DESC")]
 @app.delete("/api/players/{pid}",dependencies=[Depends(auth)])
 def remove(pid:int):
     with closing(db()) as c,c:
@@ -170,6 +192,13 @@ def clear():
         for i in range(3):
             a=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0),SUM(CASE WHEN spent>0 AND final_stack IS NULL THEN 1 ELSE 0 END) FROM players WHERE seat_table=?",(i,)).fetchone()
             if table_totals(c,i)["balance"]!=0 or a[2]: raise HTTPException(409,"Сначала завершите игру всех участников и сверяйте баланс фишек каждого стола")
+        players=[dict(p) for p in c.execute("SELECT players.*, (SELECT stack FROM transfers WHERE player_id=players.id ORDER BY id DESC LIMIT 1) AS transferred_stack, (SELECT COALESCE(SUM(withdrawn),0) FROM transfers WHERE player_id=players.id) AS withdrawn FROM players ORDER BY id") if p["final_stack"] is not None]
+        if players:
+            for p in players:
+                p["delta"]=p["final_stack"]+p["withdrawn"]-p["spent"]
+                p["final_rating"]=p["rating"]+p["delta"]
+            snapshot={"players":players,"rules":rules(c).model_dump(),"tables":[table_totals(c,i) for i in range(3)],"transfers":[dict(t) for t in c.execute("SELECT * FROM transfers ORDER BY id")]}
+            c.execute("INSERT INTO evenings(data) VALUES(?)",(json.dumps(snapshot,ensure_ascii=False),))
         c.execute("DELETE FROM transfers")
         c.execute("DELETE FROM players")
     return {"ok":True}
