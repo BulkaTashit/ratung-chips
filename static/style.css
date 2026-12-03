@@ -20,3 +20,5 @@ label.lower-setting{display:flex;position:relative;align-items:center;gap:14px;p
 .transfer-choices{display:flex;gap:6px;margin:8px 0 16px}.transfer-choices button{flex:1;min-width:0;padding:12px 4px;background:#29292d;color:#aaa;font-size:14px}.transfer-choices button[aria-pressed="true"]{background:#cbb47c;color:#171717}.transfer-choices button:disabled{opacity:.35}
 
 nav button{min-width:0;padding-inline:5px;font-size:clamp(11px,3.2vw,16px)}.result-player{border-top:1px solid #414145;margin-top:12px;padding-top:12px}.result-player>small{display:block;color:#aaa;margin:4px 0 8px}#historyResults details{margin-bottom:10px}#historyResults summary{cursor:pointer;padding:8px 0}
+
+#cards[hidden],body.results-view #cards,main:has(nav button[data-tab="results"].active) #cards{display:none!important}
