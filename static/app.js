@@ -16,17 +16,27 @@ $('add').disabled=adding||v.max<v.min||state.players.filter(p=>p.seat_table===i)
 $('players').innerHTML=s.tiers.map((t,i)=>'<div class="panel"><h3>'+esc(t.name)+'</h3><div class="scroll"><table><thead><tr><th>Игрок</th><th>Рейтинг</th><th>Лимит</th><th>Внесено</th><th>Итог</th><th>Действия</th></tr></thead><tbody>'+state.players.filter(p=>p.seat_table===i).map(p=>'<tr><td>'+esc(p.name)+'</td><td>'+fmt(p.rating)+'</td><td>'+fmt(calc(p.rating,i,state.rules).limit)+'</td><td>'+fmt(p.spent)+'</td><td>'+(p.final_stack===null?'—':fmt(p.rating-p.spent+p.final_stack))+'</td><td>'+(p.final_stack===null?'<button data-action="buyin" data-id="'+p.id+'">Бай-ин / докупка</button><button data-action="finish" data-id="'+p.id+'">Завершить игру</button>':'')+(p.spent===0?'<button data-action="delete" data-id="'+p.id+'">Удалить</button>':'')+'</td></tr>') .join('')+'</tbody></table></div></div>').join('');document.querySelectorAll('tbody tr').forEach(tr=>Array.from(tr.cells).forEach((td,i)=>td.dataset.label=['Игрок','Рейтинг','Лимит','Внесено','Итог','Действия'][i]))}
 function settings(){let s=draft;const field=(label,key,val,type='number')=>'<label>'+label+'<input data-key="'+key+'" type="'+type+'" value="'+esc(val)+'"></label>';$('rules').innerHTML=field('Silver от','silver',s.silver)+field('Gold от','gold',s.gold)+field('Процент рейтинга','percent',s.percent)+'<label><input style="width:auto;display:inline" type="checkbox" id="lower" '+(s.lower?'checked':'')+'> Разрешить нижние столы</label>'+s.tiers.map((t,i)=>'<div class="panel">'+field('Название','tiers.'+i+'.name',t.name,'text')+field('Большой блайнд','tiers.'+i+'.bb',t.bb)+field('Мин. BB','tiers.'+i+'.min_bb',t.min_bb)+field('Макс. BB','tiers.'+i+'.max_bb',t.max_bb)+field('Лимит','tiers.'+i+'.cap',t.cap)+'</div>').join('')}
 async function load(){state=await api('state');draft=structuredClone(state.rules);settings();render(true)}
-async function run(fn){try{await fn();$('message').textContent='Готово'}catch(e){$('message').textContent=e instanceof TypeError?'Не удалось подключиться к серверу. Проверьте интернет и повторите попытку.':e.message}}
+async function run(fn){try{$('message').textContent='';await fn()}catch(e){$('message').textContent=e instanceof TypeError?'Не удалось подключиться к серверу. Проверьте интернет и повторите попытку.':e.message}}
 $('rules').oninput=e=>{if(e.target.id==='lower')draft.lower=e.target.checked;else if(e.target.dataset.key){let keys=e.target.dataset.key.split('.'),o=draft;while(keys.length>1)o=o[keys.shift()];o[keys[0]]=e.target.type==='number'?Number(e.target.value):e.target.value}render()};
 $('rating').oninput=()=>render(true);$('table').onchange=()=>render();
 document.querySelectorAll('nav button').forEach(b=>{b.classList.toggle('active',b.dataset.tab==='calc');b.onclick=()=>{['calc','roster','settings'].forEach(id=>$(id).hidden=id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b));$(b.dataset.tab).scrollIntoView({block:'start',behavior:'smooth'})}});$('previewPercent').oninput=$('previewCap').oninput=()=>render();
-$('save').onclick=()=>run(async()=>{await api('rules','PUT',draft);await load()});
+$('save').onclick=async()=>{
+const b=$('save');if(b.disabled)return;
+b.disabled=true;b.textContent='Сохраняем…';$('message').textContent='';
+try{
+await api('rules','PUT',draft);
+b.textContent='✓ Правила сохранены';b.classList.add('added');
+try{await load()}catch(e){$('message').textContent='Правила сохранены, но данные не обновились. Обновите страницу.'}
+await new Promise(resolve=>setTimeout(resolve,2000));
+}catch(e){$('message').textContent=e instanceof TypeError?'Не удалось подключиться к серверу. Проверьте интернет и повторите попытку.':e.message}
+finally{b.classList.remove('added');b.textContent='Сохранить правила';b.disabled=false}
+};
 $('add').onclick=async()=>{
 if(adding)return;
 const b=$('add');adding=true;b.disabled=true;b.textContent='Добавляем…';b.classList.remove('added');
 try{
 await api('players','POST',{name:$('name').value,rating:Number($('rating').value),table:Number($('table').value)});
-$('name').value='';b.textContent='✓ Игрок добавлен';b.classList.add('added');$('message').textContent='Игрок успешно добавлен';
+$('name').value='';b.textContent='✓ Игрок добавлен';b.classList.add('added');$('message').textContent='';
 try{await load()}catch(e){$('message').textContent='Игрок добавлен, но список не обновился. Обновите страницу.'}
 setTimeout(()=>{adding=false;b.classList.remove('added');b.textContent='Добавить игрока';render()},2000);
 }catch(e){adding=false;b.textContent='Добавить игрока';$('message').textContent=e instanceof TypeError?'Не удалось подключиться к серверу. Проверьте список игроков перед повторной попыткой.':e.message;render()}
