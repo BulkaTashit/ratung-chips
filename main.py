@@ -104,7 +104,10 @@ def finish(pid:int,a:Amount):
         if not p: raise HTTPException(404, "Игрок не найден")
         if p["final_stack"] is not None or p["spent"]==0: raise HTTPException(400,"Игрок ещё не внёс бай-ин или уже завершил игру")
         total=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0) FROM players WHERE seat_table=?",(p["seat_table"],)).fetchone()
-        if a.amount>total[0]-total[1]: raise HTTPException(400,"Итоговый стек превышает остаток фишек стола")
+        if a.amount>total[0]-total[1]:
+            remaining=total[0]-total[1]
+            fmt=lambda n: format(n,",").replace(","," ")
+            raise HTTPException(400, f"Невозможно завершить игру: за стол внесено {fmt(total[0])} фишек, уже выведено {fmt(total[1])}. Доступно для вывода: {fmt(remaining)}. Вы указали {fmt(a.amount)} (превышение на {fmt(a.amount-remaining)}). Проверьте итоговый стек и внесённые бай-ины всех игроков.")
         c.execute("UPDATE players SET final_stack=? WHERE id=?",(a.amount,pid))
     return {"ok":True}
 @app.delete("/api/players/{pid}",dependencies=[Depends(auth)])
