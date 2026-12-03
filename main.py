@@ -181,6 +181,12 @@ def edit_rating(pid:int,a:Amount):
 def evenings():
     with closing(db()) as c:
         return [{"id":r["id"],"ended_at":r["ended_at"],**json.loads(r["data"])} for r in c.execute("SELECT * FROM evenings ORDER BY id DESC")]
+@app.delete("/api/evenings/{eid}",dependencies=[Depends(auth)])
+def delete_evening(eid:int):
+    with closing(db()) as c,c:
+        deleted=c.execute("DELETE FROM evenings WHERE id=?",(eid,))
+        if not deleted.rowcount: raise HTTPException(404,"Игровой вечер не найден")
+    return {"ok":True}
 @app.delete("/api/players/{pid}",dependencies=[Depends(auth)])
 def remove(pid:int):
     with closing(db()) as c,c:
