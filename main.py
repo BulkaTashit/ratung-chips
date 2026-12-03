@@ -53,6 +53,8 @@ with closing(db()) as c, c:
     c.execute("INSERT OR IGNORE INTO rules VALUES (1,?)",(default.model_dump_json(),))
     c.execute("CREATE TABLE IF NOT EXISTS players (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, rating INTEGER NOT NULL, seat_table INTEGER NOT NULL, spent INTEGER NOT NULL DEFAULT 0, final_stack INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS transfers (id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL, source INTEGER NOT NULL, target INTEGER NOT NULL, stack INTEGER NOT NULL, spent_at_move INTEGER NOT NULL)")
+    if "withdrawn" not in {r["name"] for r in c.execute("PRAGMA table_info(transfers)")}:
+        c.execute("ALTER TABLE transfers ADD COLUMN withdrawn INTEGER NOT NULL DEFAULT 0")
 def table_totals(c,i):
     a=c.execute("SELECT COALESCE(SUM(spent),0),COALESCE(SUM(final_stack),0) FROM players WHERE seat_table=?",(i,)).fetchone()
     # Buy-ins follow the player row; compensate for historical moves.
@@ -61,7 +63,7 @@ def table_totals(c,i):
     for t in c.execute("SELECT * FROM transfers WHERE source=? OR target=?",(i,i)):
         if t["source"]==i:
             incoming+=t["spent_at_move"]
-            outgoing+=t["stack"]
+            outgoing+=t["stack"]+t["withdrawn"]
         if t["target"]==i:
             incoming+=t["stack"]-t["spent_at_move"]
     return {"in":incoming,"out":outgoing,"balance":incoming-outgoing}
@@ -83,7 +85,7 @@ app.mount("/static",StaticFiles(directory=base/"static"),name="static")
 @app.get("/api/state",dependencies=[Depends(auth)])
 def state():
     with closing(db()) as c:
-        return {"rules":rules(c),"players":[dict(p) for p in c.execute("SELECT players.*, (SELECT stack FROM transfers WHERE player_id=players.id ORDER BY id DESC LIMIT 1) AS transferred_stack FROM players ORDER BY id")],"tables":[table_totals(c,i) for i in range(3)]}
+        return {"rules":rules(c),"players":[dict(p) for p in c.execute("SELECT players.*, (SELECT stack FROM transfers WHERE player_id=players.id ORDER BY id DESC LIMIT 1) AS transferred_stack, (SELECT COALESCE(SUM(withdrawn),0) FROM transfers WHERE player_id=players.id) AS withdrawn FROM players ORDER BY id")],"tables":[table_totals(c,i) for i in range(3)]}
 @app.put("/api/rules",dependencies=[Depends(auth)])
 def update(s:Rules):
     with closing(db()) as c,c:
@@ -105,6 +107,7 @@ class Transfer(BaseModel):
     table: int = Field(ge=0,le=2)
     stack: int = Field(default=0,ge=0,le=30000000000)
     source: int = Field(ge=0,le=2)
+    actual_stack: int | None = Field(default=None,ge=0,le=30000000000)
 @app.post("/api/players/{pid}/transfer",dependencies=[Depends(auth)])
 def transfer(pid:int,a:Transfer):
     with closing(db()) as c,c:
@@ -118,10 +121,11 @@ def transfer(pid:int,a:Transfer):
         if not v["allowed"] or v["max"]<v["min"]: raise HTTPException(400,"Игрок не подходит для выбранного стола")
         if c.execute("SELECT COUNT(*) FROM players WHERE seat_table=?",(a.table,)).fetchone()[0]>=10: raise HTTPException(409,"За столом нет свободных мест")
         balance=table_totals(c,a.source)["balance"]
-        if (not p["spent"] and a.stack) or a.stack>balance: raise HTTPException(400,"Недопустимый стек для пересадки")
+        actual=a.stack if a.actual_stack is None else a.actual_stack
+        if (not p["spent"] and actual) or a.stack>actual or actual>balance: raise HTTPException(400,"Недопустимый стек для пересадки")
         others=c.execute("SELECT COUNT(*) FROM players WHERE seat_table=? AND id<>? AND spent>0 AND final_stack IS NULL",(a.source,pid)).fetchone()[0]
-        if not others and a.stack!=balance: raise HTTPException(400,"Последний играющий участник должен перенести весь остаток фишек стола")
-        c.execute("INSERT INTO transfers(player_id,source,target,stack,spent_at_move) VALUES(?,?,?,?,?)",(pid,a.source,a.table,a.stack,p["spent"]))
+        if not others and actual!=balance: raise HTTPException(400,"Последний играющий участник должен указать весь остаток фишек стола")
+        c.execute("INSERT INTO transfers(player_id,source,target,stack,spent_at_move,withdrawn) VALUES(?,?,?,?,?,?)",(pid,a.source,a.table,a.stack,p["spent"],actual-a.stack))
         c.execute("UPDATE players SET seat_table=? WHERE id=?",(a.table,pid))
     return {"ok":True}
 @app.post("/api/players/{pid}/buyin",dependencies=[Depends(auth)])
