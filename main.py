@@ -273,7 +273,8 @@ def mons_parse(raw):
     result = []
     for index, row in enumerate(raw):
         if not isinstance(row,dict):
-            raise ValueError("Invalid leaderboard row %s: expected object" % index)
+            logger.warning("MONS invalid row index=%s: expected object", index)
+            continue
         name, rating, position = row.get("display_name"), row.get("rating"), row.get("position")
         invalid = []
         if not isinstance(name,str) or not name.strip() or len(name)>80: invalid.append("display_name")
@@ -281,8 +282,10 @@ def mons_parse(raw):
         if type(position) is not int: invalid.append("position")
         if invalid:
             logger.warning("MONS invalid row index=%s fields=%s types=%s", index, ",".join(invalid), ",".join(type(row.get(k)).__name__ for k in invalid))
-            raise ValueError("Invalid leaderboard row %s: %s" % (index, ",".join(invalid)))
+            continue
         result.append({"name":name,"rating":rating,"position":position})
+    if not result: raise ValueError("No valid leaderboard rows")
+    logger.info("MONS leaderboard accepted=%s skipped=%s", len(result), len(raw)-len(result))
     return result
 def mons_snapshot(force=False):
     global mons_attempt, mons_error
