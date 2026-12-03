@@ -1,7 +1,7 @@
 import os, sqlite3, json, secrets, time, threading
 from urllib.request import Request, build_opener, ProxyHandler
 import logging
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from uuid import UUID
 from contextlib import closing
 from pathlib import Path
@@ -224,15 +224,31 @@ def mons_request(path, payload=None, token=None):
     req = Request("https://monsclub.ru" + path, data=json.dumps(payload).encode() if payload is not None else None, headers=headers)
     proxy = os.getenv("MONS_PROXY", "").strip()
     opener = build_opener(ProxyHandler({"https": proxy} if proxy else {}))
-    with opener.open(req, timeout=20) as response:
-        return json.load(response)
+    logger = logging.getLogger("uvicorn.error")
+    for attempt in range(1, 4):
+        try:
+            logger.info("MONS %s %s attempt %s/3", req.get_method(), path, attempt)
+            with opener.open(req, timeout=20) as response:
+                data = json.load(response)
+                logger.info("MONS %s HTTP %s", path, response.status)
+                return data
+        except HTTPError as exc:
+            logger.warning("MONS %s HTTP %s", path, exc.code)
+            raise
+        except (URLError, TimeoutError) as exc:
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            # Retry only connection timeouts, not proxy authentication or access denials.
+            if not isinstance(reason, TimeoutError) or attempt == 3:
+                raise
+            logger.warning("MONS %s connection timeout; retry in %s sec", path, attempt * 2)
+            time.sleep(attempt * 2)
 def mons_fetch():
     global mons_token
     path = "/api/v1/rating/seasons/" + mons_season + "/leaderboard/"
     try:
         raw = mons_request(path, token=mons_token)
     except HTTPError as e:
-        if e.code not in (401,403): raise
+        if e.code != 401: raise
         phone, pwd = os.getenv("MONS_PHONE"), os.getenv("MONS_PASSWORD")
         if not phone or not pwd: raise RuntimeError("MONS credentials required")
         mons_token = mons_request("/api/v1/auth/login/", {"phone":phone,"password":pwd})["tokens"]["access"]
