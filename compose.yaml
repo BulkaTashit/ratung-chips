@@ -7,6 +7,9 @@ services:
     volumes:
       - rating-data:/data
     environment:
+      MONS_PHONE: ${MONS_PHONE:-}
+      MONS_PASSWORD: ${MONS_PASSWORD:-}
+      MONS_SEASON_ID: ${MONS_SEASON_ID:-1579ec86-174c-408f-87eb-cea76322d73a}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
 volumes:
   rating-data:
